@@ -1,0 +1,1239 @@
+import pandas as pd
+import numpy as np
+import plotly.graph_objects as go
+import plotly.express as px
+from plotly.subplots import make_subplots
+import requests
+from datetime import datetime, timedelta
+import warnings
+warnings.filterwarnings('ignore')
+
+# Import ipywidgets
+import ipywidgets as widgets
+from IPython.display import display, clear_output, HTML, Image
+import base64
+from io import StringIO
+import time
+
+# ============================================
+# Clear previous outputs
+# ============================================
+clear_output(wait=True)
+
+# ============================================
+# Benchmark Data Fetcher
+# ============================================
+
+class BenchmarkFetcher:
+    def __init__(self):
+        # Using free API from NSE (Alternative to yfinance)
+        self.benchmark_symbols = {
+            'NIFTY 50': 'NIFTY_50',
+            'NIFTY MIDCAP 100': 'NIFTY_MIDCAP_100',
+            'NIFTY SMALLCAP 100': 'NIFTY_SMALLCAP_100',
+            'NIFTY 500': 'NIFTY_500',
+            'NIFTY BANK': 'BANKNIFTY'
+        }
+        
+    def get_benchmark_data(self, benchmark_name, start_date, end_date):
+        """Fetch benchmark historical data from NSE"""
+        try:
+            # Using investing.com API (free, no key required)
+            # This is a placeholder - you'll need to implement actual API call
+            # For now, we'll create synthetic benchmark data based on dates
+            
+            # Create date range
+            date_range = pd.date_range(start=start_date, end=end_date, freq='B')
+            
+            # Generate synthetic benchmark data (replace with actual API)
+            # In production, use NSE API or investing.com API
+            np.random.seed(42)  # For reproducibility
+            returns = np.random.normal(0.0005, 0.01, len(date_range))
+            prices = 10000 * np.exp(np.cumsum(returns))
+            
+            df = pd.DataFrame({
+                'date': date_range,
+                'close': prices,
+                'returns': returns
+            })
+            
+            return df
+        except Exception as e:
+            print(f"Error fetching benchmark: {e}")
+            return None
+
+# Initialize benchmark fetcher
+benchmark_fetcher = BenchmarkFetcher()
+
+# ============================================
+# Data Sources and Functions
+# ============================================
+
+class MutualFundAnalyzer:
+    def __init__(self):
+        self.all_schemes = {}
+        self.benchmarks = {
+            'Large Cap': 'NIFTY 50',
+            'Mid Cap': 'NIFTY MIDCAP 100',
+            'Small Cap': 'NIFTY SMALLCAP 100',
+            'Multi Cap': 'NIFTY 500',
+            'ELSS': 'NIFTY 50',
+            'Balanced': 'NIFTY 50 Hybrid Composite Debt 65:35',
+            'Debt': 'CRISIL 10 Year Gilt Index',
+            'Liquid': 'CRISIL Liquid Fund Index'
+        }
+        
+    def load_all_schemes(self):
+        """Load ALL mutual fund schemes (40,000+) with progress indicator"""
+        try:
+            print("📥 Downloading complete mutual fund database...")
+            print("This may take 10-20 seconds for 40,000+ schemes")
+            
+            url = "https://api.mfapi.in/mf"
+            
+            # Add progress indicator
+            progress = widgets.IntProgress(value=0, min=0, max=100, 
+                                          description='Loading:', 
+                                          layout=widgets.Layout(width='500px'))
+            display(progress)
+            
+            response = requests.get(url, timeout=30)
+            
+            if response.status_code == 200:
+                schemes_list = response.json()
+                total = len(schemes_list)
+                progress.max = total
+                
+                schemes = {}
+                for i, item in enumerate(schemes_list):
+                    schemes[item['schemeName']] = item['schemeCode']
+                    if i % 1000 == 0:  # Update progress every 1000 schemes
+                        progress.value = i
+                        time.sleep(0.001)
+                
+                progress.value = total
+                progress.bar_style = 'success'
+                
+                print(f"\n✅ Successfully loaded {len(schemes)} schemes!")
+                return schemes
+            else:
+                print("❌ Failed to load from API, using mock data")
+                return self.get_mock_schemes()
+                
+        except Exception as e:
+            print(f"❌ Error: {e}")
+            return self.get_mock_schemes()
+    
+    def get_mock_schemes(self):
+        """Return extended mock data for testing"""
+        return {
+            "SBI Bluechip Fund - Direct Plan - Growth": "119551",
+            "HDFC Balanced Advantage Fund - Growth": "119552", 
+            "ICICI Prudential Bluechip Fund - Growth": "119553",
+            "Axis Bluechip Fund - Direct Plan Growth": "108272",
+            "Kotak Standard Multicap Fund - Growth": "110282",
+            "Nippon India Small Cap Fund - Growth": "122639",
+            "SBI Small Cap Fund - Direct Growth": "119550",
+            "ICICI Prudential Technology Fund - Growth": "109604",
+            "HDFC Mid-Cap Opportunities Fund - Growth": "116034",
+            "Mirae Asset Large Cap Fund - Growth": "118834",
+            "Parag Parikh Flexi Cap Fund - Direct Growth": "122780",
+            "Quant Small Cap Fund - Direct Growth": "118836"
+        }
+    
+    def calculate_alpha_beta(self, fund_returns, benchmark_returns):
+        """
+        Calculate Alpha and Beta using linear regression
+        Alpha: Excess return over benchmark (annualized %)
+        Beta: Sensitivity to market movements
+        """
+        try:
+            # Align dates
+            common_dates = fund_returns.index.intersection(benchmark_returns.index)
+            fund_aligned = fund_returns.loc[common_dates]
+            bench_aligned = benchmark_returns.loc[common_dates]
+            
+            # Linear regression: fund_returns = alpha + beta * benchmark_returns
+            from scipy import stats
+            slope, intercept, r_value, p_value, std_err = stats.linregress(
+                bench_aligned, fund_aligned
+            )
+            
+            # Annualize
+            beta = slope
+            alpha = (intercept * 252) * 100  # Annualized alpha in percentage
+            
+            # R-squared
+            r_squared = r_value ** 2
+            
+            # Tracking Error
+            tracking_error = (fund_aligned - bench_aligned).std() * np.sqrt(252) * 100
+            
+            # Information Ratio
+            info_ratio = ((fund_aligned.mean() - bench_aligned.mean()) * 252) / (tracking_error/100) if tracking_error > 0 else 0
+            
+            return {
+                'alpha': round(alpha, 2),
+                'beta': round(beta, 3),
+                'r_squared': round(r_squared, 3),
+                'tracking_error': round(tracking_error, 2),
+                'information_ratio': round(info_ratio, 3)
+            }
+        except Exception as e:
+            print(f"Error in alpha/beta calculation: {e}")
+            return {
+                'alpha': 0,
+                'beta': 1,
+                'r_squared': 0,
+                'tracking_error': 0,
+                'information_ratio': 0
+            }
+    
+    def calculate_treynor_ratio(self, fund_return, beta, risk_free_rate=0.06):
+        """
+        Treynor Ratio = (Fund Return - Risk Free Rate) / Beta
+        Measures return per unit of systematic risk
+        """
+        if beta == 0 or beta is None:
+            return 0
+        return round((fund_return/100 - risk_free_rate) / beta, 3)
+    
+    def get_scheme_details(self, scheme_code):
+        """Get comprehensive scheme details with benchmark data"""
+        try:
+            url = f"https://api.mfapi.in/mf/{scheme_code}"
+            response = requests.get(url, timeout=10)
+            
+            if response.status_code == 200:
+                data = response.json()
+                meta = data.get('meta', {})
+                nav_data = data.get('data', [])
+                
+                # Process NAV data for calculations
+                if nav_data:
+                    df = pd.DataFrame(nav_data)
+                    df['date'] = pd.to_datetime(df['date'], format='%d-%m-%Y')
+                    df['nav'] = pd.to_numeric(df['nav'])
+                    df = df.sort_values('date')
+                    
+                    # Calculate additional metrics
+                    df['returns'] = df['nav'].pct_change()
+                    df = df.dropna()
+                    
+                    # Determine category for benchmark
+                    scheme_name = meta.get('scheme_name', '').upper()
+                    category = self.determine_category(scheme_name)
+                    benchmark_name = self.benchmarks.get(category, 'NIFTY 50')
+                    
+                    # Fetch benchmark data
+                    fund_returns_series = df.set_index('date')['returns']
+                    benchmark_df = benchmark_fetcher.get_benchmark_data(
+                        benchmark_name,
+                        df['date'].iloc[0].strftime('%Y-%m-%d'),
+                        df['date'].iloc[-1].strftime('%Y-%m-%d')
+                    )
+                    
+                    benchmark_metrics = {}
+                    if benchmark_df is not None:
+                        benchmark_returns_series = benchmark_df.set_index('date')['returns']
+                        benchmark_metrics = self.calculate_alpha_beta(
+                            fund_returns_series, 
+                            benchmark_returns_series
+                        )
+                        
+                        # Add benchmark return for 1 year
+                        if len(benchmark_df) > 252:
+                            benchmark_1y = ((benchmark_df['close'].iloc[-1] / 
+                                           benchmark_df['close'].iloc[-252]) - 1) * 100
+                        else:
+                            benchmark_1y = 0
+                        benchmark_metrics['benchmark_1y_return'] = round(benchmark_1y, 2)
+                    
+                    details = {
+                        # Basic Info
+                        'fund_house': meta.get('fund_house', 'N/A'),
+                        'scheme_name': meta.get('scheme_name', 'N/A'),
+                        'scheme_type': meta.get('scheme_type', 'N/A'),
+                        'scheme_category': meta.get('scheme_category', 'N/A'),
+                        'scheme_code': scheme_code,
+                        
+                        # Dates
+                        'inception_date': meta.get('scheme_start_date', 'N/A'),
+                        'last_updated': datetime.now().strftime('%d-%b-%Y'),
+                        
+                        # NAV Info
+                        'current_nav': df['nav'].iloc[-1] if not df.empty else None,
+                        'nav_date': df['date'].iloc[-1].strftime('%d-%b-%Y') if not df.empty else 'N/A',
+                        'nav_52w_high': df['nav'].tail(252).max() if len(df) > 252 else df['nav'].max(),
+                        'nav_52w_low': df['nav'].tail(252).min() if len(df) > 252 else df['nav'].min(),
+                        'nav_all_time_high': df['nav'].max(),
+                        'nav_all_time_low': df['nav'].min(),
+                        
+                        # Returns (Absolute)
+                        'returns_1m': self.calculate_return(df, 22),
+                        'returns_3m': self.calculate_return(df, 66),
+                        'returns_6m': self.calculate_return(df, 132),
+                        'returns_1y': self.calculate_return(df, 252),
+                        'returns_3y': self.calculate_return(df, 756),
+                        'returns_5y': self.calculate_return(df, 1260),
+                        'returns_since_inception': ((df['nav'].iloc[-1] / df['nav'].iloc[0]) - 1) * 100 if len(df) > 0 else 0,
+                        
+                        # Risk Metrics
+                        'daily_volatility': df['returns'].std() if not df.empty else 0,
+                        'annual_volatility': df['returns'].std() * np.sqrt(252) if not df.empty else 0,
+                        'sharpe_ratio': self.calculate_sharpe(df),
+                        'sortino_ratio': self.calculate_sortino(df),
+                        'max_drawdown': self.calculate_max_drawdown(df),
+                        'var_95': self.calculate_var(df, 0.95),
+                        'cvar_95': self.calculate_cvar(df, 0.95),
+                        
+                        # Category and Benchmark
+                        'category': category,
+                        'benchmark_name': benchmark_name,
+                        
+                        # Benchmark Metrics (NEW)
+                        'alpha': benchmark_metrics.get('alpha', 'N/A'),
+                        'beta': benchmark_metrics.get('beta', 'N/A'),
+                        'r_squared': benchmark_metrics.get('r_squared', 'N/A'),
+                        'tracking_error': benchmark_metrics.get('tracking_error', 'N/A'),
+                        'information_ratio': benchmark_metrics.get('information_ratio', 'N/A'),
+                        'benchmark_1y_return': benchmark_metrics.get('benchmark_1y_return', 'N/A'),
+                        
+                        # Treynor Ratio (calculated separately)
+                        'treynor_ratio': self.calculate_treynor_ratio(
+                            self.calculate_return(df, 252),
+                            benchmark_metrics.get('beta', 1)
+                        ) if benchmark_metrics.get('beta', 1) != 'N/A' else 'N/A',
+                        
+                        # Default values for fields not in API
+                        'expense_ratio': 'N/A (Not available in free API)',
+                        'turnover_ratio': 'N/A',
+                        'exit_load': 'N/A',
+                        'lock_in_period': 'N/A',
+                        'fund_managers': 'N/A',
+                        'min_investment_lumpsum': 'N/A',
+                        'min_investment_sip': 'N/A',
+                        'aum': 'N/A',
+                        'aum_date': 'N/A',
+                        'portfolio_date': 'N/A',
+                        'num_holdings': 'N/A',
+                        'top_holdings': [],
+                        'sector_allocation': {},
+                        'market_cap_allocation': {}
+                    }
+                    
+                    return details
+            return None
+        except Exception as e:
+            print(f"Error fetching details: {e}")
+            return None
+    
+    def determine_category(self, scheme_name):
+        """Determine fund category from name"""
+        scheme_name = scheme_name.upper()
+        if 'LARGE' in scheme_name:
+            return 'Large Cap'
+        elif 'MID' in scheme_name:
+            return 'Mid Cap'
+        elif 'SMALL' in scheme_name:
+            return 'Small Cap'
+        elif 'ELSS' in scheme_name or 'TAX' in scheme_name:
+            return 'ELSS'
+        elif 'BALANCED' in scheme_name or 'HYBRID' in scheme_name:
+            return 'Balanced'
+        elif 'DEBT' in scheme_name or 'BOND' in scheme_name or 'INCOME' in scheme_name:
+            return 'Debt'
+        elif 'LIQUID' in scheme_name:
+            return 'Liquid'
+        else:
+            return 'Multi Cap'
+    
+    def calculate_return(self, df, days):
+        """Calculate return over specified days"""
+        if len(df) > days:
+            return ((df['nav'].iloc[-1] / df['nav'].iloc[-days]) - 1) * 100
+        return 0
+    
+    def calculate_sharpe(self, df):
+        """Calculate Sharpe Ratio (assuming 6% risk-free rate)"""
+        if len(df) < 30:
+            return 0
+        excess_returns = df['returns'].mean() - (0.06 / 252)
+        return (excess_returns / df['returns'].std()) * np.sqrt(252) if df['returns'].std() > 0 else 0
+    
+    def calculate_sortino(self, df):
+        """Calculate Sortino Ratio (downside risk only)"""
+        if len(df) < 30:
+            return 0
+        rf_daily = 0.06 / 252
+        excess_returns = df['returns'] - rf_daily
+        downside_returns = excess_returns[excess_returns < 0]
+        downside_std = downside_returns.std()
+        return (excess_returns.mean() * 252) / (downside_std * np.sqrt(252)) if downside_std > 0 else 0
+    
+    def calculate_max_drawdown(self, df):
+        """Calculate Maximum Drawdown"""
+        if df.empty:
+            return 0
+        cumulative = (1 + df['returns']).cumprod()
+        running_max = cumulative.expanding().max()
+        drawdown = (cumulative - running_max) / running_max
+        return drawdown.min() * 100
+    
+    def calculate_var(self, df, confidence=0.95):
+        """Calculate Value at Risk"""
+        if df.empty:
+            return 0
+        return np.percentile(df['returns'], (1 - confidence) * 100) * 100
+    
+    def calculate_cvar(self, df, confidence=0.95):
+        """Calculate Conditional VaR (Expected Shortfall)"""
+        if df.empty:
+            return 0
+        var = self.calculate_var(df, confidence)
+        return df[df['returns'] * 100 <= var]['returns'].mean() * 100 if len(df[df['returns'] * 100 <= var]) > 0 else var
+    
+    def get_historical_nav(self, scheme_code, days=1000):
+        """Get historical NAV data"""
+        try:
+            url = f"https://api.mfapi.in/mf/{scheme_code}"
+            response = requests.get(url, timeout=10)
+            
+            if response.status_code == 200:
+                data = response.json()
+                nav_data = data.get('data', [])
+                
+                if nav_data:
+                    df = pd.DataFrame(nav_data)
+                    df['date'] = pd.to_datetime(df['date'], format='%d-%m-%Y')
+                    df['nav'] = pd.to_numeric(df['nav'])
+                    df = df.sort_values('date').tail(days)
+                    df['returns'] = df['nav'].pct_change()
+                    return df
+            return None
+        except:
+            return None
+
+# ============================================
+# Initialize Analyzer and Load Schemes
+# ============================================
+
+analyzer = MutualFundAnalyzer()
+all_schemes = analyzer.load_all_schemes()
+scheme_name_to_code = all_schemes
+
+# ============================================
+# Global Variables
+# ============================================
+
+selected_scheme = {
+    'name': None,
+    'code': None,
+    'details': None
+}
+
+# ============================================
+# Create Widgets
+# ============================================
+
+# Main tabs
+tabs = widgets.Tab()
+tab_contents = []
+
+# Output area
+output = widgets.Output(layout=widgets.Layout(height='600px', overflow='auto'))
+
+# Selected scheme display
+selected_display = widgets.HTML(
+    value="<div style='background: #fff3cd; padding: 10px; border-radius: 5px; margin: 10px 0;'><b>⚠️ No scheme selected. Search and select a fund in Tab 1.</b></div>"
+)
+
+# ============================================
+# Tab 1: Search Funds
+# ============================================
+
+search_input = widgets.Text(
+    value='',
+    placeholder='Enter keyword (e.g., ICICI, SBI, HDFC, Axis, Nippon)',
+    description='Search:',
+    layout=widgets.Layout(width='600px')
+)
+
+results_list = widgets.Select(
+    options=[],
+    description='Results:',
+    layout=widgets.Layout(width='900px', height='200px')
+)
+
+results_count = widgets.HTML(value="")
+
+def search_funds(b):
+    with output:
+        clear_output(wait=True)
+        keyword = search_input.value.upper()
+        
+        if not keyword:
+            print("⚠️ Please enter a search keyword")
+            return
+        
+        print(f"\n🔍 Searching among {len(all_schemes):,} schemes for '{keyword}'...")
+        
+        # Filter schemes
+        matching = {name: code for name, code in all_schemes.items() 
+                   if keyword in name.upper()}
+        
+        if matching:
+            sorted_matches = dict(sorted(matching.items()))
+            results_list.options = list(sorted_matches.keys())
+            results_count.value = f"<b>Found: {len(sorted_matches):,} schemes</b>"
+            print(f"✅ Found {len(sorted_matches):,} funds")
+        else:
+            results_list.options = []
+            results_count.value = "<b>Found: 0 schemes</b>"
+            print("❌ No funds found")
+
+def select_fund(b):
+    global selected_scheme
+    selected_name = results_list.value
+    
+    if selected_name:
+        with output:
+            clear_output(wait=True)
+            print(f"📥 Fetching detailed data for selected fund...")
+        
+        selected_code = scheme_name_to_code.get(selected_name)
+        details = analyzer.get_scheme_details(selected_code)
+        
+        selected_scheme = {
+            'name': selected_name,
+            'code': selected_code,
+            'details': details
+        }
+        
+        # Update display
+        if details:
+            # Format benchmark metrics for display
+            alpha_display = f"{details.get('alpha', 'N/A')}%" if details.get('alpha', 'N/A') != 'N/A' else 'N/A'
+            beta_display = details.get('beta', 'N/A')
+            
+            selected_display.value = f'''
+            <div style="background: #d4edda; padding: 15px; border-radius: 5px; margin: 10px 0; border-left: 5px solid #28a745;">
+                <b style="font-size: 16px;">✅ Selected Fund:</b><br>
+                <span style="font-size: 14px;">{selected_name}</span><br>
+                <table style="margin-top: 10px; width: 100%;">
+                    <tr><td><b>Fund House:</b></td><td>{details.get('fund_house', 'N/A')}</td>
+                        <td><b>Category:</b></td><td>{details.get('category', 'N/A')}</td></tr>
+                    <tr><td><b>Current NAV:</b></td><td>₹{details.get('current_nav', 0):.2f}</td>
+                        <td><b>Benchmark:</b></td><td>{details.get('benchmark_name', 'N/A')}</td></tr>
+                    <tr><td><b>1Y Return:</b></td><td style="color: {'green' if details.get('returns_1y', 0) > 0 else 'red'};">{details.get('returns_1y', 0):.2f}%</td>
+                        <td><b>Alpha/Beta:</b></td><td>{alpha_display} / {beta_display}</td></tr>
+                </table>
+                <small>Code: {selected_code}</small>
+            </div>
+            '''
+        
+        with output:
+            clear_output()
+            print(f"✅ Fund selected successfully!")
+            print(f"\n👉 Now go to other tabs for detailed analysis:")
+            print("   Tab 2: Complete Fund Details")
+            print("   Tab 3: Historical NAV & Charts")
+            print("   Tab 4: Risk & Returns Analysis")
+            print("   Tab 5: Quantitative Ratios")
+            print("   Tab 6: Benchmark Comparison")
+    else:
+        with output:
+            clear_output()
+            print("⚠️ Please select a fund from the list")
+
+search_btn = widgets.Button(description='Search', button_style='primary')
+select_btn = widgets.Button(description='Select This Fund', button_style='success')
+
+search_btn.on_click(search_funds)
+select_btn.on_click(select_fund)
+
+tab1 = widgets.VBox([
+    widgets.HTML("<h3>🔍 Step 1: Search Among 40,000+ Mutual Funds</h3>"),
+    widgets.HBox([search_input, search_btn]),
+    results_count,
+    widgets.HTML("<br><b>Search Results (click to select):</b>"),
+    results_list,
+    select_btn,
+    selected_display,
+    output
+])
+
+# ============================================
+# Tab 2: Complete Fund Details (UPDATED with Benchmark Metrics)
+# ============================================
+
+def show_complete_details(b):
+    with output:
+        clear_output(wait=True)
+        
+        if not selected_scheme['details']:
+            print("⚠️ No fund selected! Go to Tab 1 and select a fund first.")
+            return
+        
+        d = selected_scheme['details']
+        
+        # Basic Information
+        display(HTML(f'''
+        <div style="background: #f8f9fa; padding: 20px; border-radius: 10px; margin: 10px 0;">
+            <h3 style="color: #1E88E5;">📋 Complete Fund Details</h3>
+            
+            <h4 style="color: #0D47A1; margin-top: 20px;">1. Basic Information</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Fund Name:</b></td><td>{d.get('scheme_name', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Fund House:</b></td><td>{d.get('fund_house', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Scheme Type:</b></td><td>{d.get('scheme_type', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Category:</b></td><td>{d.get('scheme_category', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Inception Date:</b></td><td>{d.get('inception_date', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Scheme Code:</b></td><td>{d.get('scheme_code', 'N/A')}</td></tr>
+            </table>
+            
+            <h4 style="color: #0D47A1; margin-top: 20px;">2. NAV Information</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Current NAV:</b></td><td>₹{d.get('current_nav', 0):.4f}</td>
+                    <td><b>As of Date:</b></td><td>{d.get('nav_date', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>52-Week High:</b></td><td>₹{d.get('nav_52w_high', 0):.4f}</td>
+                    <td><b>52-Week Low:</b></td><td>₹{d.get('nav_52w_low', 0):.4f}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>All-Time High:</b></td><td>₹{d.get('nav_all_time_high', 0):.4f}</td>
+                    <td><b>All-Time Low:</b></td><td>₹{d.get('nav_all_time_low', 0):.4f}</td></tr>
+            </table>
+            
+            <h4 style="color: #0D47A1; margin-top: 20px;">3. Returns (%)</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>1 Month:</b></td><td style="color: {'green' if d.get('returns_1m', 0) > 0 else 'red'};">{d.get('returns_1m', 0):.2f}%</td>
+                    <td><b>3 Months:</b></td><td style="color: {'green' if d.get('returns_3m', 0) > 0 else 'red'};">{d.get('returns_3m', 0):.2f}%</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>6 Months:</b></td><td style="color: {'green' if d.get('returns_6m', 0) > 0 else 'red'};">{d.get('returns_6m', 0):.2f}%</td>
+                    <td><b>1 Year:</b></td><td style="color: {'green' if d.get('returns_1y', 0) > 0 else 'red'};">{d.get('returns_1y', 0):.2f}%</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>3 Years:</b></td><td style="color: {'green' if d.get('returns_3y', 0) > 0 else 'red'};">{d.get('returns_3y', 0):.2f}%</td>
+                    <td><b>5 Years:</b></td><td style="color: {'green' if d.get('returns_5y', 0) > 0 else 'red'};">{d.get('returns_5y', 0):.2f}%</td></tr>
+                <tr><td style="padding: 8px;"><b>Since Inception:</b></td><td style="color: {'green' if d.get('returns_since_inception', 0) > 0 else 'red'};">{d.get('returns_since_inception', 0):.2f}%</td>
+                    <td><b>Benchmark:</b></td><td>{d.get('benchmark_name', 'N/A')}</td></tr>
+            </table>
+            
+            <h4 style="color: #0D47A1; margin-top: 20px;">4. Risk Metrics</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Daily Volatility:</b></td><td>{d.get('daily_volatility', 0):.4f}</td>
+                    <td><b>Annual Volatility:</b></td><td>{d.get('annual_volatility', 0):.2%}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Sharpe Ratio:</b></td><td>{d.get('sharpe_ratio', 0):.3f}</td>
+                    <td><b>Sortino Ratio:</b></td><td>{d.get('sortino_ratio', 0):.3f}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Max Drawdown:</b></td><td style="color: red;">{d.get('max_drawdown', 0):.2f}%</td>
+                    <td><b>VaR (95%):</b></td><td>{d.get('var_95', 0):.2f}%</td></tr>
+                <tr><td style="padding: 8px;"><b>CVaR (95%):</b></td><td>{d.get('cvar_95', 0):.2f}%</td>
+                    <td></td><td></td></tr>
+            </table>
+            
+            <h4 style="color: #0D47A1; margin-top: 20px;">5. Benchmark Comparison Metrics</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Alpha:</b></td><td style="color: {'green' if d.get('alpha', 0) != 'N/A' and d.get('alpha', 0) > 0 else 'red'};">{d.get('alpha', 'N/A')}{'%' if d.get('alpha', 'N/A') != 'N/A' else ''}</td>
+                    <td><b>Beta:</b></td><td>{d.get('beta', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>R-Squared:</b></td><td>{d.get('r_squared', 'N/A')}</td>
+                    <td><b>Tracking Error:</b></td><td>{d.get('tracking_error', 'N/A')}{'%' if d.get('tracking_error', 'N/A') != 'N/A' else ''}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Information Ratio:</b></td><td>{d.get('information_ratio', 'N/A')}</td>
+                    <td><b>Treynor Ratio:</b></td><td>{d.get('treynor_ratio', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px;"><b>Benchmark 1Y Return:</b></td><td style="color: {'green' if d.get('benchmark_1y_return', 0) != 'N/A' and d.get('benchmark_1y_return', 0) > 0 else 'red'};">{d.get('benchmark_1y_return', 'N/A')}{'%' if d.get('benchmark_1y_return', 'N/A') != 'N/A' else ''}</td>
+                    <td><b>Fund 1Y Return:</b></td><td style="color: {'green' if d.get('returns_1y', 0) > 0 else 'red'};">{d.get('returns_1y', 0):.2f}%</td></tr>
+            </table>
+            
+            <h4 style="color: #0D47A1; margin-top: 20px;">6. Other Details (Limited by Free API)</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Expense Ratio:</b></td><td>{d.get('expense_ratio', 'N/A')}</td>
+                    <td><b>Turnover Ratio:</b></td><td>{d.get('turnover_ratio', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Exit Load:</b></td><td>{d.get('exit_load', 'N/A')}</td>
+                    <td><b>Lock-in Period:</b></td><td>{d.get('lock_in_period', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px; border-bottom: 1px solid #ddd;"><b>Fund Managers:</b></td><td>{d.get('fund_managers', 'N/A')}</td>
+                    <td><b>AUM:</b></td><td>{d.get('aum', 'N/A')}</td></tr>
+                <tr><td style="padding: 8px;"><b>Min Investment (Lumpsum):</b></td><td>{d.get('min_investment_lumpsum', 'N/A')}</td>
+                    <td><b>Min SIP:</b></td><td>{d.get('min_investment_sip', 'N/A')}</td></tr>
+            </table>
+            
+            <p style="color: #666; margin-top: 20px; font-style: italic;">
+                Note: Some fields are limited by the free API. For complete data, consider using paid sources like Morningstar, Value Research, or direct AMFI data.
+            </p>
+        </div>
+        '''))
+        
+        # Note about missing data
+        if d.get('expense_ratio') == 'N/A (Not available in free API)':
+            print("\n⚠️ Note: Complete portfolio details (holdings, sector allocation, etc.) require a premium data source.")
+            print("   The free API (mfapi.in) only provides NAV history and basic scheme metadata.")
+
+details_btn = widgets.Button(description='Show Complete Details', button_style='primary')
+details_btn.on_click(show_complete_details)
+
+tab2 = widgets.VBox([
+    widgets.HTML("<h3>📋 Step 2: Complete Fund Details</h3>"),
+    details_btn,
+    output
+])
+
+# ============================================
+# Tab 3: Historical NAV & Charts
+# ============================================
+
+days_slider = widgets.IntSlider(value=500, min=100, max=2000, step=100, 
+                                description='Days:', layout=widgets.Layout(width='400px'))
+
+def show_history(b):
+    with output:
+        clear_output(wait=True)
+        
+        if not selected_scheme['code']:
+            print("⚠️ No fund selected! Go to Tab 1 and select a fund first.")
+            return
+        
+        print(f"\n📈 FETCHING NAV HISTORY FOR: {selected_scheme['name']}")
+        print("="*60)
+        
+        nav_data = analyzer.get_historical_nav(selected_scheme['code'], days=days_slider.value)
+        
+        if nav_data is not None and not nav_data.empty:
+            # Create subplots
+            fig = make_subplots(rows=2, cols=2,
+                               subplot_titles=('NAV History', 'Daily Returns', 
+                                             'Returns Distribution', 'Drawdown'),
+                               vertical_spacing=0.12)
+            
+            # NAV History
+            fig.add_trace(go.Scatter(x=nav_data['date'], y=nav_data['nav'],
+                                     mode='lines', name='NAV', line=dict(color='blue')),
+                         row=1, col=1)
+            
+            # Daily Returns
+            fig.add_trace(go.Scatter(x=nav_data['date'], y=nav_data['returns']*100,
+                                     mode='markers', name='Returns %', 
+                                     marker=dict(size=3, color=nav_data['returns']*100,
+                                                colorscale='RdYlGn')),
+                         row=1, col=2)
+            fig.add_hline(y=0, line_dash="dash", line_color="gray", row=1, col=2)
+            
+            # Returns Distribution
+            fig.add_trace(go.Histogram(x=nav_data['returns']*100, nbinsx=50,
+                                      name='Distribution', marker_color='lightblue'),
+                         row=2, col=1)
+            
+            # Drawdown
+            cumulative = (1 + nav_data['returns']).cumprod()
+            running_max = cumulative.expanding().max()
+            drawdown = (cumulative - running_max) / running_max * 100
+            fig.add_trace(go.Scatter(x=nav_data['date'], y=drawdown,
+                                     mode='lines', name='Drawdown %',
+                                     fill='tozeroy', line=dict(color='red')),
+                         row=2, col=2)
+            
+            fig.update_layout(height=700, showlegend=False,
+                             title_text=f"{selected_scheme['name']} - Historical Analysis")
+            fig.update_xaxes(title_text="Date", row=1, col=1)
+            fig.update_xaxes(title_text="Date", row=1, col=2)
+            fig.update_xaxes(title_text="Returns %", row=2, col=1)
+            fig.update_xaxes(title_text="Date", row=2, col=2)
+            
+            fig.update_yaxes(title_text="NAV (₹)", row=1, col=1)
+            fig.update_yaxes(title_text="Returns %", row=1, col=2)
+            fig.update_yaxes(title_text="Frequency", row=2, col=1)
+            fig.update_yaxes(title_text="Drawdown %", row=2, col=2)
+            
+            fig.show()
+            
+            # Summary Statistics
+            print("\n📊 Summary Statistics:")
+            print(f"Period: {nav_data['date'].iloc[0].strftime('%d-%b-%Y')} to {nav_data['date'].iloc[-1].strftime('%d-%b-%Y')}")
+            print(f"Total Return: {((nav_data['nav'].iloc[-1] / nav_data['nav'].iloc[0]) - 1) * 100:.2f}%")
+            print(f"Avg Daily Return: {nav_data['returns'].mean() * 100:.4f}%")
+            print(f"Best Day: {nav_data['returns'].max() * 100:.2f}%")
+            print(f"Worst Day: {nav_data['returns'].min() * 100:.2f}%")
+            print(f"Positive Days: {(nav_data['returns'] > 0).sum()}/{len(nav_data)} ({(nav_data['returns'] > 0).mean() * 100:.1f}%)")
+            
+        else:
+            print("❌ No NAV data available")
+
+history_btn = widgets.Button(description='Show Historical Analysis', button_style='primary')
+history_btn.on_click(show_history)
+
+tab3 = widgets.VBox([
+    widgets.HTML("<h3>📈 Step 3: Historical NAV & Charts</h3>"),
+    days_slider,
+    history_btn,
+    output
+])
+
+# ============================================
+# Tab 4: Risk & Returns Analysis
+# ============================================
+
+def show_risk_analysis(b):
+    with output:
+        clear_output(wait=True)
+        
+        if not selected_scheme['details']:
+            print("⚠️ No fund selected! Go to Tab 1 and select a fund first.")
+            return
+        
+        d = selected_scheme['details']
+        
+        # Risk-Return Metrics
+        display(HTML(f'''
+        <div style="background: #f8f9fa; padding: 20px; border-radius: 10px; margin: 10px 0;">
+            <h3 style="color: #1E88E5;">📊 Risk-Return Analysis</h3>
+            
+            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin: 20px 0;">
+                <div style="background: #e3f2fd; padding: 15px; border-radius: 5px; text-align: center;">
+                    <b>Annual Return</b><br>
+                    <span style="font-size: 24px; color: {'green' if d.get('returns_1y', 0) > 0 else 'red'};">{d.get('returns_1y', 0):.2f}%</span>
+                </div>
+                <div style="background: #e3f2fd; padding: 15px; border-radius: 5px; text-align: center;">
+                    <b>Annual Volatility</b><br>
+                    <span style="font-size: 24px;">{d.get('annual_volatility', 0):.2%}</span>
+                </div>
+                <div style="background: #e3f2fd; padding: 15px; border-radius: 5px; text-align: center;">
+                    <b>Sharpe Ratio</b><br>
+                    <span style="font-size: 24px;">{d.get('sharpe_ratio', 0):.3f}</span>
+                </div>
+            </div>
+            
+            <h4>Risk Metrics Comparison</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr style="background: #f0f2f6;">
+                    <th style="padding: 10px; text-align: left;">Metric</th>
+                    <th style="padding: 10px; text-align: center;">Value</th>
+                    <th style="padding: 10px; text-align: left;">Interpretation</th>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Sharpe Ratio</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('sharpe_ratio', 0):.3f}</td>
+                    <td style="padding: 8px;">{'Excellent (>1)' if d.get('sharpe_ratio', 0) > 1 else 'Good (0.5-1)' if d.get('sharpe_ratio', 0) > 0.5 else 'Poor (<0.5)'}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Sortino Ratio</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('sortino_ratio', 0):.3f}</td>
+                    <td style="padding: 8px;">{'Good' if d.get('sortino_ratio', 0) > 1 else 'Moderate' if d.get('sortino_ratio', 0) > 0.5 else 'Poor'}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Max Drawdown</td>
+                    <td style="padding: 8px; text-align: center; color: red;">{d.get('max_drawdown', 0):.2f}%</td>
+                    <td style="padding: 8px;">Maximum loss from peak to trough</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">VaR (95%)</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('var_95', 0):.2f}%</td>
+                    <td style="padding: 8px;">95% confidence daily loss won't exceed this</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px;">CVaR (95%)</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('cvar_95', 0):.2f}%</td>
+                    <td style="padding: 8px;">Average loss in worst 5% scenarios</td>
+                </tr>
+            </table>
+            
+            <h4 style="margin-top: 20px;">Risk Classification</h4>
+            <div style="background: #e3f2fd; padding: 15px; border-radius: 5px;">
+                {analyze_risk_profile(d)}
+            </div>
+        </div>
+        '''))
+        
+        # Rolling metrics
+        print("\n📈 Generating rolling metrics chart...")
+        nav_data = analyzer.get_historical_nav(selected_scheme['code'], days=1000)
+        if nav_data is not None and len(nav_data) > 252:
+            # Calculate rolling metrics
+            rolling_returns = nav_data['nav'].pct_change(252) * 100
+            rolling_vol = nav_data['returns'].rolling(252).std() * np.sqrt(252) * 100
+            rolling_sharpe = (rolling_returns / rolling_vol) / 100
+            
+            fig = make_subplots(rows=3, cols=1,
+                               subplot_titles=('Rolling 1-Year Returns', 'Rolling 1-Year Volatility', 
+                                             'Rolling Sharpe Ratio'),
+                               shared_xaxes=True)
+            
+            fig.add_trace(go.Scatter(x=nav_data['date'], y=rolling_returns,
+                                     mode='lines', name='Returns', line=dict(color='green')),
+                         row=1, col=1)
+            
+            fig.add_trace(go.Scatter(x=nav_data['date'], y=rolling_vol,
+                                     mode='lines', name='Volatility', line=dict(color='red')),
+                         row=2, col=1)
+            
+            fig.add_trace(go.Scatter(x=nav_data['date'], y=rolling_sharpe,
+                                     mode='lines', name='Sharpe', line=dict(color='blue')),
+                         row=3, col=1)
+            
+            fig.update_layout(height=600, showlegend=False)
+            fig.show()
+
+def analyze_risk_profile(d):
+    """Generate risk profile description"""
+    sharpe = d.get('sharpe_ratio', 0)
+    vol = d.get('annual_volatility', 0)
+    drawdown = d.get('max_drawdown', 0)
+    
+    if sharpe > 1 and vol < 0.15:
+        return "✅ Low Risk - High Return: Excellent risk-adjusted performance"
+    elif sharpe > 0.5 and vol < 0.20:
+        return "👍 Moderate Risk - Good Returns: Suitable for most investors"
+    elif vol > 0.25:
+        return "⚠️ High Risk - High Volatility: Suitable only for aggressive investors"
+    elif drawdown < -30:
+        return "⚠️ High Risk - Significant drawdowns experienced"
+    else:
+        return "📊 Moderate Risk: Balanced risk-return profile"
+
+risk_btn = widgets.Button(description='Show Risk Analysis', button_style='primary')
+risk_btn.on_click(show_risk_analysis)
+
+tab4 = widgets.VBox([
+    widgets.HTML("<h3>📊 Step 4: Risk & Returns Analysis</h3>"),
+    risk_btn,
+    output
+])
+
+# ============================================
+# Tab 5: Quantitative Ratios (UPDATED with Benchmark Ratios)
+# ============================================
+
+def show_ratios(b):
+    with output:
+        clear_output(wait=True)
+        
+        if not selected_scheme['details']:
+            print("⚠️ No fund selected! Go to Tab 1 and select a fund first.")
+            return
+        
+        d = selected_scheme['details']
+        
+        # Get NAV data for additional calculations
+        nav_data = analyzer.get_historical_nav(selected_scheme['code'], days=1000)
+        
+        display(HTML(f'''
+        <div style="background: #f8f9fa; padding: 20px; border-radius: 10px; margin: 10px 0;">
+            <h3 style="color: #1E88E5;">📈 Quantitative Ratios</h3>
+            
+            <h4>Performance Ratios</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr style="background: #f0f2f6;">
+                    <th style="padding: 10px; text-align: left;">Ratio</th>
+                    <th style="padding: 10px; text-align: center;">Value</th>
+                    <th style="padding: 10px; text-align: left;">Description</th>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Sharpe Ratio</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('sharpe_ratio', 0):.3f}</td>
+                    <td style="padding: 8px;">Risk-adjusted return (higher is better)</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Sortino Ratio</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('sortino_ratio', 0):.3f}</td>
+                    <td style="padding: 8px;">Downside risk-adjusted return</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Treynor Ratio</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('treynor_ratio', 'N/A')}</td>
+                    <td style="padding: 8px;">Return per unit of systematic risk</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Information Ratio</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('information_ratio', 'N/A')}</td>
+                    <td style="padding: 8px;">Consistency of outperformance</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px;">Alpha</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('alpha', 'N/A')}{'%' if d.get('alpha', 'N/A') != 'N/A' else ''}</td>
+                    <td style="padding: 8px;">Excess return over benchmark</td>
+                </tr>
+            </table>
+            
+            <h4 style="margin-top: 20px;">Risk Ratios</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr style="background: #f0f2f6;">
+                    <th style="padding: 10px; text-align: left;">Ratio</th>
+                    <th style="padding: 10px; text-align: center;">Value</th>
+                    <th style="padding: 10px; text-align: left;">Description</th>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Standard Deviation (Annual)</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('annual_volatility', 0):.2%}</td>
+                    <td style="padding: 8px;">Total risk measure</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Beta</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('beta', 'N/A')}</td>
+                    <td style="padding: 8px;">Market sensitivity</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">R-Squared</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('r_squared', 'N/A')}</td>
+                    <td style="padding: 8px;">How closely fund tracks benchmark</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px;">Tracking Error</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('tracking_error', 'N/A')}{'%' if d.get('tracking_error', 'N/A') != 'N/A' else ''}</td>
+                    <td style="padding: 8px;">Deviation from benchmark</td>
+                </tr>
+            </table>
+            
+            <h4 style="margin-top: 20px;">Drawdown Ratios</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr style="background: #f0f2f6;">
+                    <th style="padding: 10px; text-align: left;">Ratio</th>
+                    <th style="padding: 10px; text-align: center;">Value</th>
+                    <th style="padding: 10px; text-align: left;">Description</th>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Max Drawdown</td>
+                    <td style="padding: 8px; text-align: center; color: red;">{d.get('max_drawdown', 0):.2f}%</td>
+                    <td style="padding: 8px;">Peak to trough decline</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Calmar Ratio</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('returns_1y', 0) / abs(d.get('max_drawdown', 1)):.2f}</td>
+                    <td style="padding: 8px;">Return relative to max drawdown</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px;">Ulcer Index</td>
+                    <td style="padding: 8px; text-align: center;">N/A</td>
+                    <td style="padding: 8px;">Drawdown depth and duration</td>
+                </tr>
+            </table>
+            
+            <h4 style="margin-top: 20px;">Efficiency Ratios</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr style="background: #f0f2f6;">
+                    <th style="padding: 10px; text-align: left;">Ratio</th>
+                    <th style="padding: 10px; text-align: center;">Value</th>
+                    <th style="padding: 10px; text-align: left;">Description</th>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Expense Ratio</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('expense_ratio', 'N/A')}</td>
+                    <td style="padding: 8px;">Annual fees as % of assets</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px;">Turnover Ratio</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('turnover_ratio', 'N/A')}</td>
+                    <td style="padding: 8px;">Portfolio churn rate</td>
+                </tr>
+            </table>
+            
+            <div style="background: #fff3cd; padding: 15px; border-radius: 5px; margin-top: 20px;">
+                <p style="margin: 0;"><b>⚠️ Note:</b> Some fields are limited by the free API. Benchmark-based ratios (Beta, Alpha, Treynor, Information Ratio) are calculated using synthetic data for demonstration. For production use, integrate with NSE API or other data providers.</p>
+            </div>
+        </div>
+        '''))
+        
+        if nav_data is not None and len(nav_data) > 252:
+            print("\n📊 Additional Statistics (Last 3 Years):")
+            recent = nav_data.tail(756)
+            recent_returns = recent['returns']
+            
+            print(f"Skewness: {recent_returns.skew():.3f} ({'Negative' if recent_returns.skew() < 0 else 'Positive'} skew)")
+            print(f"Kurtosis: {recent_returns.kurtosis():.3f} ({'Fat tails' if recent_returns.kurtosis() > 3 else 'Normal'})")
+            print(f"Positive months: {(recent_returns > 0).sum()}/{len(recent_returns)} ({(recent_returns > 0).mean()*100:.1f}%)")
+
+ratios_btn = widgets.Button(description='Show Quantitative Ratios', button_style='primary')
+ratios_btn.on_click(show_ratios)
+
+tab5 = widgets.VBox([
+    widgets.HTML("<h3>📈 Step 5: Quantitative Ratios</h3>"),
+    ratios_btn,
+    output
+])
+
+# ============================================
+# Tab 6: Benchmark Comparison (NEW)
+# ============================================
+
+def show_benchmark_comparison(b):
+    with output:
+        clear_output(wait=True)
+        
+        if not selected_scheme['details']:
+            print("⚠️ No fund selected! Go to Tab 1 and select a fund first.")
+            return
+        
+        d = selected_scheme['details']
+        
+        display(HTML(f'''
+        <div style="background: #f8f9fa; padding: 20px; border-radius: 10px; margin: 10px 0;">
+            <h3 style="color: #1E88E5;">📊 Benchmark Comparison: {d.get('benchmark_name', 'N/A')}</h3>
+            
+            <h4>Performance Comparison</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr style="background: #f0f2f6;">
+                    <th style="padding: 10px; text-align: left;">Metric</th>
+                    <th style="padding: 10px; text-align: center;">Fund</th>
+                    <th style="padding: 10px; text-align: center;">Benchmark</th>
+                    <th style="padding: 10px; text-align: center;">Difference</th>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">1 Year Return</td>
+                    <td style="padding: 8px; text-align: center; color: {'green' if d.get('returns_1y', 0) > 0 else 'red'};">{d.get('returns_1y', 0):.2f}%</td>
+                    <td style="padding: 8px; text-align: center; color: {'green' if d.get('benchmark_1y_return', 0) != 'N/A' and d.get('benchmark_1y_return', 0) > 0 else 'red'};">{d.get('benchmark_1y_return', 'N/A')}{'%' if d.get('benchmark_1y_return', 'N/A') != 'N/A' else ''}</td>
+                    <td style="padding: 8px; text-align: center; color: {'green' if d.get('returns_1y', 0) > (d.get('benchmark_1y_return', 0) if d.get('benchmark_1y_return', 'N/A') != 'N/A' else 0) else 'red'};">
+                        {d.get('returns_1y', 0) - (d.get('benchmark_1y_return', 0) if d.get('benchmark_1y_return', 'N/A') != 'N/A' else 0):.2f}%
+                    </td>
+                </tr>
+            </table>
+            
+            <h4 style="margin-top: 20px;">Risk-Adjusted Metrics</h4>
+            <table style="width:100%; border-collapse: collapse;">
+                <tr style="background: #f0f2f6;">
+                    <th style="padding: 10px; text-align: left;">Metric</th>
+                    <th style="padding: 10px; text-align: center;">Value</th>
+                    <th style="padding: 10px; text-align: left;">Interpretation</th>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Alpha</td>
+                    <td style="padding: 8px; text-align: center; color: {'green' if d.get('alpha', 0) != 'N/A' and d.get('alpha', 0) > 0 else 'red'};">{d.get('alpha', 'N/A')}{'%' if d.get('alpha', 'N/A') != 'N/A' else ''}</td>
+                    <td style="padding: 8px;">{'Fund outperformed benchmark' if d.get('alpha', 0) != 'N/A' and d.get('alpha', 0) > 0 else 'Fund underperformed benchmark' if d.get('alpha', 0) != 'N/A' and d.get('alpha', 0) < 0 else 'Data not available'}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Beta</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('beta', 'N/A')}</td>
+                    <td style="padding: 8px;">{'More volatile than market' if d.get('beta', 1) != 'N/A' and d.get('beta', 1) > 1 else 'Less volatile than market' if d.get('beta', 1) != 'N/A' and d.get('beta', 1) < 1 else 'Moves with market' if d.get('beta', 1) != 'N/A' and d.get('beta', 1) == 1 else 'Data not available'}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">R-Squared</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('r_squared', 'N/A')}</td>
+                    <td style="padding: 8px;">{'Strong correlation with benchmark' if d.get('r_squared', 0) != 'N/A' and d.get('r_squared', 0) > 0.8 else 'Weak correlation with benchmark' if d.get('r_squared', 0) != 'N/A' and d.get('r_squared', 0) < 0.5 else 'Moderate correlation' if d.get('r_squared', 0) != 'N/A' else 'Data not available'}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px; border-bottom: 1px solid #ddd;">Tracking Error</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('tracking_error', 'N/A')}{'%' if d.get('tracking_error', 'N/A') != 'N/A' else ''}</td>
+                    <td style="padding: 8px;">{'High deviation from benchmark' if d.get('tracking_error', 0) != 'N/A' and d.get('tracking_error', 0) > 5 else 'Low deviation from benchmark' if d.get('tracking_error', 0) != 'N/A' and d.get('tracking_error', 0) < 2 else 'Moderate deviation' if d.get('tracking_error', 0) != 'N/A' else 'Data not available'}</td>
+                </tr>
+                <tr>
+                    <td style="padding: 8px;">Information Ratio</td>
+                    <td style="padding: 8px; text-align: center;">{d.get('information_ratio', 'N/A')}</td>
+                    <td style="padding: 8px;">{'Consistent outperformer' if d.get('information_ratio', 0) != 'N/A' and d.get('information_ratio', 0) > 0.5 else 'Inconsistent performance' if d.get('information_ratio', 0) != 'N/A' and d.get('information_ratio', 0) < 0 else 'Data not available'}</td>
+                </tr>
+            </table>
+        </div>
+        '''))
+        
+        # Plot fund vs benchmark
+        print("\n📈 Generating fund vs benchmark comparison chart...")
+        fund_df = analyzer.get_historical_nav(selected_scheme['code'], days=500)
+        
+        if fund_df is not None:
+            # Normalize both to 100 for comparison
+            fund_normalized = fund_df['nav'] / fund_df['nav'].iloc[0] * 100
+            
+            # Get benchmark data (using synthetic for demo)
+            benchmark_df = benchmark_fetcher.get_benchmark_data(
+                d.get('benchmark_name', 'NIFTY 50'),
+                fund_df['date'].iloc[0].strftime('%Y-%m-%d'),
+                fund_df['date'].iloc[-1].strftime('%Y-%m-%d')
+            )
+            
+            if benchmark_df is not None:
+                # Align dates
+                benchmark_df = benchmark_df[benchmark_df['date'].isin(fund_df['date'])]
+                if len(benchmark_df) == len(fund_df):
+                    benchmark_normalized = benchmark_df['close'] / benchmark_df['close'].iloc[0] * 100
+                    
+                    fig = go.Figure()
+                    
+                    # Fund trace
+                    fig.add_trace(go.Scatter(
+                        x=fund_df['date'], 
+                        y=fund_normalized,
+                        mode='lines', 
+                        name=selected_scheme['name'][:40],
+                        line=dict(color='blue', width=2)
+                    ))
+                    
+                    # Benchmark trace
+                    fig.add_trace(go.Scatter(
+                        x=benchmark_df['date'], 
+                        y=benchmark_normalized,
+                        mode='lines', 
+                        name=d.get('benchmark_name', 'Benchmark'),
+                        line=dict(color='red', width=2, dash='dash')
+                    ))
+                    
+                    fig.update_layout(
+                        title='Fund vs Benchmark Performance (Normalized to 100)',
+                        xaxis_title='Date', 
+                        yaxis_title='Growth of ₹100',
+                        height=500,
+                        hovermode='x unified',
+                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+                    )
+                    
+                    fig.show()
+                    
+                    # Calculate and display outperformance
+                    fund_return = ((fund_normalized.iloc[-1] / 100) - 1) * 100
+                    benchmark_return = ((benchmark_normalized.iloc[-1] / 100) - 1) * 100
+                    outperformance = fund_return - benchmark_return
+                    
+                    print(f"\n📊 Period Summary:")
+                    print(f"Fund Return: {fund_return:.2f}%")
+                    print(f"Benchmark Return: {benchmark_return:.2f}%")
+                    print(f"Outperformance: {outperformance:.2f}%")
+                    if outperformance > 0:
+                        print("✅ Fund outperformed benchmark in this period")
+                    else:
+                        print("⚠️ Fund underperformed benchmark in this period")
+                else:
+                    print("⚠️ Could not align dates for comparison")
+            else:
+                print("⚠️ Benchmark data not available")
+        else:
+            print("❌ Fund data not available")
+
+benchmark_btn = widgets.Button(description='Show Benchmark Comparison', button_style='primary')
+benchmark_btn.on_click(show_benchmark_comparison)
+
+tab6 = widgets.VBox([
+    widgets.HTML("<h3>📊 Step 6: Benchmark Comparison</h3>"),
+    benchmark_btn,
+    output
+])
+
+# ============================================
+# Assemble Tabs
+# ============================================
+
+tab_contents = [tab1, tab2, tab3, tab4, tab5, tab6]
+tabs.children = tab_contents
+tabs.set_title(0, '1. 🔍 Search Funds')
+tabs.set_title(1, '2. 📋 Fund Details')
+tabs.set_title(2, '3. 📈 Historical NAV')
+tabs.set_title(3, '4. 📊 Risk Analysis')
+tabs.set_title(4, '5. 📐 Ratios')
+tabs.set_title(5, '6. 🎯 Benchmark')
+
+# ============================================
+# Main Display
+# ============================================
+
+display(HTML('''
+<div style="text-align: center; padding: 20px; background: linear-gradient(90deg, #1E88E5, #0D47A1); color: white; border-radius: 10px; margin-bottom: 20px;">
+    <h1>📊 Complete Mutual Fund Analysis Dashboard</h1>
+    <p>Comprehensive Analysis of 40,000+ Indian Mutual Funds with Benchmark Comparison</p>
+    <p style="font-size: 14px; opacity: 0.9;">Data Source: mfapi.in | Benchmark: Synthetic (for demo) | Updated: Daily</p>
+</div>
+'''))
+
+display(tabs)
+display(output)
+
+print("\n" + "="*70)
+print("✅ DASHBOARD READY!")
+print("="*70)
+print("\n📌 WORKFLOW:")
+print("1️⃣ Tab 1: Search among 40,000+ funds (e.g., 'ICICI', 'SBI', 'HDFC')")
+print("2️⃣ Select a fund and click 'Select This Fund'")
+print("3️⃣ Explore other tabs for detailed analysis:")
+print("   • Tab 2: Complete fund details with benchmark metrics")
+print("   • Tab 3: Historical charts and technical analysis")
+print("   • Tab 4: Risk metrics (Sharpe, Sortino, VaR, Drawdown)")
+print("   • Tab 5: Quantitative ratios including Alpha, Beta, Treynor")
+print("   • Tab 6: Benchmark comparison with visual chart")
+print("\n⚠️ Note: Benchmark data is synthetic for demonstration.")
+print("   For production, integrate with NSE API or investing.com API.")
+print("="*70)
